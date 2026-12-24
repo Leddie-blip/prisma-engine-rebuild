@@ -1,0 +1,77 @@
+# Prisma schema-engine 재현 빌드. 비밀값이 없는 별도 공개 저장소의 .github/workflows/engine-rebuild.yml 로만 쓴다.
+# 공식 빌드와 같은 커밋·이미지·명령으로 빌드하고 결과만 남긴다. 기대 해시는 여기 적지 않는다(비교는 운영자 PC).
+# 만든 엔진은 실행하지 않는다.
+name: engine-rebuild
+on: workflow_dispatch
+permissions: {}
+concurrency: engine-rebuild
+env:
+  COMMIT: d1b3f377ca835d73fd50954a5e22128b9ebdd6b8
+  TARGET: rhel-openssl-3.0.x
+  IMAGE: prismagraphql/build@sha256:aac10c66503a5705f00f73988ec048c2ebeaeea15c2c7a54345be70e74dfceb7
+  SCRIPT_SHA256: 983e474f23615f8c7266cfc106d2a8c868c691f876a5bca0626bcd0f6dfe90b8
+  CARGO_LOCK_SHA256: 4555c789e868eb837d69c1ef2ed228b3e310051178d86274e67477cc095ca724
+jobs:
+  rebuild:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      - name: Fetch the pinned commit
+        run: |
+          mkdir src out
+          cd src
+          git init -q
+          git fetch -q --depth 1 https://github.com/prisma/prisma-engines "$COMMIT"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          echo "$SCRIPT_SHA256  .github/workflows/utils/constructDockerBuildCommand.sh" | sha256sum -c -
+          echo "$CARGO_LOCK_SHA256  Cargo.lock" | sha256sum -c -
+      - name: Pull the pinned image
+        run: |
+          docker pull "$IMAGE"
+          docker image inspect --format '{{json .RepoDigests}}' "$IMAGE" | grep -F "\"$IMAGE\""
+      - name: Build with the official command
+        working-directory: src
+        env:
+          TARGET_STRING: ''
+          FEATURES_STRING: ''
+        run: |
+          bash .github/workflows/utils/constructDockerBuildCommand.sh > ../command.txt
+          cat ../command.txt
+          bash -euo pipefail ../command.txt
+      - name: Record the result
+        run: |
+          cd src
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          git -c safe.directory='*' diff --exit-code HEAD
+          f=target/release/schema-engine
+          test -f "$f"
+          test ! -L "$f"
+          cp "$f" ../out/schema-engine
+          cd ../out
+          h=$(sha256sum schema-engine | cut -d' ' -f1)
+          {
+            echo pft-engine-rebuild-v1
+            echo "commit=$COMMIT"
+            echo "target=$TARGET"
+            echo "image=$IMAGE"
+            echo "cargo_lock_sha256=$CARGO_LOCK_SHA256"
+            echo "run=$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+            echo "workflow_commit=$GITHUB_SHA"
+            echo "engine_size=$(stat -c %s schema-engine)"
+            echo "engine_sha256=$h"
+            echo end
+          } > build-record.txt
+          cat build-record.txt
+      - name: Keep the result
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: engine-rebuild
+          path: |
+            out/schema-engine
+            out/build-record.txt
+          if-no-files-found: error
+          retention-days: 30
